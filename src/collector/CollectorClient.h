@@ -68,6 +68,8 @@ public:
     // Administration (CONTRAT.md §6.3). Toutes exécutées par le collecteur.
     static Reply suspend(const QString& baseUrl, const QString& sourceId);
     static Reply resume(const QString& baseUrl, const QString& sourceId);
+    // Accuse de reception : SiteWatch detient l'objet, il devient obsolete cote collecteur.
+    static Reply consumeObject(const QString& baseUrl, const QString& objectId);
     static Reply deleteObject(const QString& baseUrl, const QString& objectId);
     static Reply deleteSourceObjects(const QString& baseUrl, const QString& sourceId);
     static Reply deleteSource(const QString& baseUrl, const QString& sourceId);

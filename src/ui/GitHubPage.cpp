@@ -381,7 +381,7 @@ int GitHubPage::applyCatchUp(const QVector<QJsonObject>& snapshots) {
         return 0;
     if (!ensureStore())
         return 0;
-    const int newDays = githubsync::ingest(*store_, snapshots);
+    const int newDays = githubsync::ingest(*store_, snapshots, collectorUrl_);
     refresh();
     if (newDays > 0)
         publishAuthority();   // les donnees locales ont avance : morfAnalytics doit suivre

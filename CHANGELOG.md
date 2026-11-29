@@ -2,6 +2,12 @@
 
 The format is inspired by [Keep a Changelog](https://keepachangelog.com/en/).
 
+## [1.34.0] - 2026-11-29
+
+### Added
+
+- After a GitHub snapshot or a web log is safely stored locally, SiteWatch acknowledges it to morfCollector (`POST /objects/{id}/consume`): SiteWatch is the source of truth and the copy becomes obsolete on the collector. Already consumed objects are no longer downloaded again. Needs morfCollector 0.13.0 (older collectors just keep the objects unconsumed).
+
 ## [1.33.1] - 2026-11-26
 
 ### Fixed

@@ -209,6 +209,13 @@ CollectorClient::Reply CollectorClient::resume(const QString& baseUrl, const QSt
                     QJsonObject{});
 }
 
+CollectorClient::Reply CollectorClient::consumeObject(const QString& baseUrl, const QString& objectId) {
+    return httpRequest(baseUrl + QStringLiteral("/objects/")
+                       + QString::fromUtf8(QUrl::toPercentEncoding(objectId))
+                       + QStringLiteral("/consume"),
+                       "POST", QJsonDocument(QJsonObject{ {"by", "SiteWatch"} }).toJson(QJsonDocument::Compact));
+}
+
 CollectorClient::Reply CollectorClient::deleteObject(const QString& baseUrl, const QString& objectId) {
     return httpRequest(baseUrl + QStringLiteral("/objects/")
                        + QString::fromUtf8(QUrl::toPercentEncoding(objectId)),

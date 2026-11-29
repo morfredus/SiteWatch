@@ -25,7 +25,10 @@ QVector<QJsonObject> fetchSnapshots(const Config& cfg, const QString& collectorU
 
 // Verse des instantanes dans le magasin d'autorite (fil de l'interface : la connexion
 // SQLite appartient a ce fil). Retourne le nombre de jours REELLEMENT nouveaux.
-int ingest(GitHubAuthorityStore& store, const QVector<QJsonObject>& snapshots);
+// Si `collectorUrl` est donne, chaque instantane verse est acquitte aupres du collecteur
+// (POST /objects/{id}/consume) : il devient obsolete la-bas, SiteWatch fait foi.
+int ingest(GitHubAuthorityStore& store, const QVector<QJsonObject>& snapshots,
+           const QString& collectorUrl = QString());
 
 // fetchSnapshots + ingest, pour l'outil console.
 int catchUp(const Config& cfg, const QString& collectorUrl, GitHubAuthorityStore& store);

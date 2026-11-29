@@ -59,6 +59,10 @@ QVector<QJsonObject> fetchSnapshots(const Config& cfg, const QString& collectorU
             const QString oid = v.toObject().value(QStringLiteral("object_id")).toString();
             if (oid.isEmpty())
                 continue;
+            // Deja consomme (SiteWatch l'a deja rapatrie) : obsolete cote collecteur,
+            // inutile de le retelecharger.
+            if (v.toObject().value(QStringLiteral("consumed")).toBool())
+                continue;
             bool ok = false;
             QString err;
             const QByteArray raw = CollectorClient::download(collectorUrl, oid, ok, err);
@@ -67,23 +71,34 @@ QVector<QJsonObject> fetchSnapshots(const Config& cfg, const QString& collectorU
             const QJsonObject snap = QJsonDocument::fromJson(raw).object();
             if (snap.value(QStringLiteral("contract")).toString() != QLatin1String("github-traffic/1"))
                 continue;
-            out.append(snap);
+            // L'identifiant d'objet voyage avec l'instantane : l'accuse de reception
+            // part apres l'ecriture en base (ingest), jamais avant.
+            QJsonObject tagged = snap;
+            tagged.insert(QStringLiteral("_object_id"), oid);
+            out.append(tagged);
         }
     }
     return out;
 }
 
-int ingest(GitHubAuthorityStore& store, const QVector<QJsonObject>& snapshots) {
+int ingest(GitHubAuthorityStore& store, const QVector<QJsonObject>& snapshots,
+           const QString& collectorUrl) {
     if (!store.isOpen())
         return 0;
     int ingested = 0;
-    for (const QJsonObject& snap : snapshots)
+    for (const QJsonObject& snap : snapshots) {
         ingested += store.ingestSnapshot(snap, QStringLiteral("morfcollector"));
+        // SiteWatch detient maintenant cet etat : le collecteur peut le tenir pour
+        // obsolete (il le conserve, mais morfAnalytics ne le tirera plus en repli).
+        const QString oid = snap.value(QStringLiteral("_object_id")).toString();
+        if (!collectorUrl.isEmpty() && !oid.isEmpty())
+            CollectorClient::consumeObject(collectorUrl, oid);
+    }
     return ingested;
 }
 
 int catchUp(const Config& cfg, const QString& collectorUrl, GitHubAuthorityStore& store) {
-    return ingest(store, fetchSnapshots(cfg, collectorUrl));
+    return ingest(store, fetchSnapshots(cfg, collectorUrl), collectorUrl);
 }
 
 QString publish(const QString& analyticsUrl, GitHubAuthorityStore& store, bool& ok) {

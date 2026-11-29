@@ -355,6 +355,7 @@ FillResult fillCache(const QString& baseUrl, const SiteConfig& site,
         // direct). Une taille differente = donnees plus recentes -> on recopie.
         if (fs::exists(local, ec) && static_cast<qint64>(fs::file_size(local, ec)) == size) {
             ++r.skipped;
+            CollectorClient::consumeObject(baseUrl, oid);   // detenu localement : obsolete la-bas
             continue;
         }
 
@@ -372,6 +373,7 @@ FillResult fillCache(const QString& baseUrl, const SiteConfig& site,
         fs::rename(tmp, local, ec);
         if (ec) { r.error = QStringLiteral("renommage impossible : %1").arg(name); fs::remove(tmp, ec); continue; }
         ++r.downloaded;
+        CollectorClient::consumeObject(baseUrl, oid);   // ecrit en cache : accuse de reception
     }
 
     r.ok = r.error.isEmpty();
