@@ -2,6 +2,12 @@
 
 The format is inspired by [Keep a Changelog](https://keepachangelog.com/en/).
 
+## [1.34.1] - 2026-11-29
+
+### Changed
+
+- Vendored morfUpdate resynchronised to 0.11.0 (version file only; no behaviour change).
+
 ## [1.34.0] - 2026-11-29
 
 ### Added
