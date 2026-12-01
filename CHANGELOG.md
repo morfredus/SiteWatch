@@ -2,6 +2,12 @@
 
 The format is inspired by [Keep a Changelog](https://keepachangelog.com/en/).
 
+## [1.34.2] - 2026-12-01
+
+### Changed
+
+- Comments and documentation no longer name the former sandbox folder `01-Travail` (renamed in the workspace): the examples now say "the sandbox folder". No code change.
+
 ## [1.34.1] - 2026-11-29
 
 ### Changed
