@@ -7,6 +7,11 @@ string(STRIP "${SITEWATCH_VERSION_FROM_FILE}" SITEWATCH_VERSION_FROM_FILE)
 
 project(SiteWatch VERSION "${SITEWATCH_VERSION_FROM_FILE}" LANGUAGES CXX)
 
+# Windows : executable, DLL et tests regroupes dans <build>/app (meme disposition pour tout le parc).
+if(WIN32)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+endif()
+
 
 # --- Enregistrement des compilations (best-effort) ------------------------
 # Chronometre le vrai travail des compilateurs et signale la duree a
@@ -358,7 +363,7 @@ if(WIN32 AND NOT MSVC)
     endfunction()
     sitewatch_msys_path("${CMAKE_SOURCE_DIR}/scripts/windows/deploy-mingw.sh"
                         SITEWATCH_DEPLOY_SCRIPT)
-    sitewatch_msys_path("${CMAKE_CURRENT_BINARY_DIR}" SITEWATCH_TARGET_DIR)
+    sitewatch_msys_path("${CMAKE_BINARY_DIR}/app" SITEWATCH_TARGET_DIR)
     set(_sitewatch_cxx "${CMAKE_CXX_COMPILER}")
     if(NOT EXISTS "${_sitewatch_cxx}")
         find_program(_sitewatch_cxx NAMES "${CMAKE_CXX_COMPILER}" g++.exe)
@@ -391,3 +396,18 @@ add_test(NAME webstore-selftest COMMAND sitewatch-webstore-selftest)
 
 # Signale la duree de compile a morfAnalytics apres le lien de l'executable.
 morf_record_target_build(SiteWatch "SiteWatch")
+
+# Windows : les tests (QT_QPA_PLATFORM=offscreen) exigent le plugin qoffscreen a cote des DLL ;
+# windeployqt ne deploie que qwindows. Sans lui Qt ouvre une boite d'erreur modale.
+if(WIN32)
+    find_file(SW_QOFFSCREEN qoffscreen.dll
+        HINTS "${Qt6_DIR}/../../../share/qt6/plugins/platforms"
+              "${Qt6_DIR}/../../../plugins/platforms"
+              "$ENV{QT_ROOT}/share/qt6/plugins/platforms"
+        NO_DEFAULT_PATH)
+    if(SW_QOFFSCREEN)
+        add_custom_target(sitewatch_offscreen ALL
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SW_QOFFSCREEN}"
+                "${CMAKE_BINARY_DIR}/app/platforms/qoffscreen.dll")
+    endif()
+endif()
