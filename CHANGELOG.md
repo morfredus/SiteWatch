@@ -2,6 +2,13 @@
 
 The format is inspired by [Keep a Changelog](https://keepachangelog.com/en/).
 
+## [1.34.5] - 2026-12-24
+
+### Changed
+
+- morfBeacon vendored 0.9.0: when the preferred `/status` port is taken, the application
+  listens on the first free one and announces it.
+
 ## [1.34.4] - 2026-12-07
 
 ### Fixed
