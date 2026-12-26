@@ -2,6 +2,12 @@
 
 The format is inspired by [Keep a Changelog](https://keepachangelog.com/en/).
 
+## [1.36.2] - 2026-12-26
+
+### Fixed
+
+- The "new version" window is in French, with "Voir la release", "Télécharger pour mon système" (the file for the running system) and "Plus tard" (vendored morfUpdate 0.12.0).
+
 ## [1.36.1] - 2026-12-26
 
 ### Fixed

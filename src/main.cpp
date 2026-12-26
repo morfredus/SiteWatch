@@ -9,6 +9,7 @@
 #include "ui/MainWindow.h"
 #include "ui/Theme.h"
 #include "ui/Icons.h"
+#include "morfupdate/UpdateDialog.h"
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
@@ -27,6 +28,8 @@ int main(int argc, char* argv[]) {
     // Apparence : la feuille de style est externalisée (resources/themes/).
     // Le thème (clair / sombre / système) est restauré depuis les préférences.
     Theme::instance().apply(Theme::savedMode());
+
+    morfupdate::installFrenchTranslation();   // fenetre « nouvelle version » en francais
 
     MainWindow window;
     window.show();
