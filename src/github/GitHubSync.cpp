@@ -43,16 +43,23 @@ QString withoutTrailingSlash(QString url) {
 } // namespace
 
 QVector<QJsonObject> fetchSnapshots(const Config& cfg, const QString& collectorUrl,
-                                    const std::atomic<bool>* cancel) {
+                                    const std::atomic<bool>* cancel,
+                                    const Progress& progress) {
     QVector<QJsonObject> out;
     if (collectorUrl.isEmpty())
         return out;
-    for (const GitHubRepoConfig& repo : cfg.github.repositories) {
+    const auto& repos = cfg.github.repositories;
+    int index = 0;
+    for (const GitHubRepoConfig& repo : repos) {
+        ++index;
         if (cancel && cancel->load())
             break;
         if (!repo.enabled)
             continue;
         const QString full = QString::fromStdString(cfg.github.owner + "/" + repo.name);
+        if (progress)
+            progress(QStringLiteral("Lecture de morfCollector : %1").arg(full), index - 1,
+                     static_cast<int>(repos.size()));
         const QString sid = QStringLiteral("sitewatch:github:") + full;
         const CollectorClient::Reply objs = CollectorClient::getObjects(collectorUrl, sid);
         for (const QJsonValue& v : objs.json.value(QStringLiteral("objects")).toArray()) {
@@ -81,27 +88,40 @@ QVector<QJsonObject> fetchSnapshots(const Config& cfg, const QString& collectorU
     return out;
 }
 
-int ingest(GitHubAuthorityStore& store, const QVector<QJsonObject>& snapshots,
-           const QString& collectorUrl) {
+int ingest(GitHubAuthorityStore& store, const QVector<QJsonObject>& snapshots) {
     if (!store.isOpen())
         return 0;
     int ingested = 0;
-    for (const QJsonObject& snap : snapshots) {
+    for (const QJsonObject& snap : snapshots)
         ingested += store.ingestSnapshot(snap, QStringLiteral("morfcollector"));
-        // SiteWatch detient maintenant cet etat : le collecteur peut le tenir pour
-        // obsolete (il le conserve, mais morfAnalytics ne le tirera plus en repli).
-        const QString oid = snap.value(QStringLiteral("_object_id")).toString();
-        if (!collectorUrl.isEmpty() && !oid.isEmpty())
-            CollectorClient::consumeObject(collectorUrl, oid);
-    }
     return ingested;
 }
 
-int catchUp(const Config& cfg, const QString& collectorUrl, GitHubAuthorityStore& store) {
-    return ingest(store, fetchSnapshots(cfg, collectorUrl), collectorUrl);
+void acknowledge(const QString& collectorUrl, const QVector<QJsonObject>& snapshots) {
+    if (collectorUrl.isEmpty())
+        return;
+    for (const QJsonObject& snap : snapshots) {
+        const QString oid = snap.value(QStringLiteral("_object_id")).toString();
+        if (!oid.isEmpty())
+            CollectorClient::consumeObject(collectorUrl, oid);
+    }
+}
+
+int catchUp(const Config& cfg, const QString& collectorUrl, GitHubAuthorityStore& store,
+            const Progress& progress) {
+    const QVector<QJsonObject> snapshots = fetchSnapshots(cfg, collectorUrl, nullptr, progress);
+    const int newDays = ingest(store, snapshots);
+    if (store.isOpen())
+        acknowledge(collectorUrl, snapshots);
+    return newDays;
 }
 
 QString publish(const QString& analyticsUrl, GitHubAuthorityStore& store, bool& ok) {
+    return publishPayload(analyticsUrl,
+                          QJsonDocument(store.exportAuthority()).toJson(QJsonDocument::Compact), ok);
+}
+
+QString publishPayload(const QString& analyticsUrl, const QByteArray& payload, bool& ok) {
     ok = false;
     const QString base = withoutTrailingSlash(analyticsUrl);
     QNetworkAccessManager nam;
@@ -120,8 +140,6 @@ QString publish(const QString& analyticsUrl, GitHubAuthorityStore& store, bool& 
             "Vérifiez le port 8799, pas le beacon 8787.").arg(base).arg(stHttp);
     }
 
-    const QByteArray payload =
-        QJsonDocument(store.exportAuthority()).toJson(QJsonDocument::Compact);
     QNetworkRequest req(QUrl(base + QStringLiteral("/github/ingest")));
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,

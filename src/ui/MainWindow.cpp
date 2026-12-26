@@ -53,6 +53,8 @@
 #include <QtNetwork/QNetworkReply>
 #include <QStatusBar>
 #include <QProgressBar>
+#include <QPixmap>
+#include <QPolygonF>
 #include <QEvent>
 #include <QMenuBar>
 #include <QMenu>
@@ -632,6 +634,37 @@ void MainWindow::buildUi() {
     actQuit->setShortcut(QKeySequence::Quit);
     connect(actQuit, &QAction::triggered, this, &QWidget::close);
 
+    // Bouton Quitter a droite de la barre de menus : icone seule (porte et fleche), comme
+    // dans Ant Renamer Qt. Redessinee au changement de theme pour suivre ses couleurs.
+    auto* quitBtn = new QToolButton;
+    quitBtn->setAutoRaise(true);
+    quitBtn->setToolTip("Quitter");
+    quitBtn->setAccessibleName("Quitter");
+    quitBtn->setIconSize(QSize(20, 20));
+    const auto paintQuit = [quitBtn] {
+        QPixmap px(48, 48);
+        px.fill(Qt::transparent);
+        QPainter p(&px);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.scale(2, 2);   // dessin sur une grille 24 x 24
+        p.setPen(QPen(QColor(Theme::instance().color("text")), 1.9, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawPolyline(QPolygonF({{10, 4}, {5, 4}, {5, 20}, {10, 20}}));
+        p.setPen(QPen(QColor(Theme::instance().color("danger")), 1.9, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawLine(QPointF(10, 12), QPointF(20, 12));
+        p.drawPolyline(QPolygonF({{16, 8}, {20, 12}, {16, 16}}));
+        p.end();
+        quitBtn->setIcon(QIcon(px));
+    };
+    paintQuit();
+    connect(&Theme::instance(), &Theme::changed, quitBtn, paintQuit);
+    connect(quitBtn, &QToolButton::clicked, this, &QWidget::close);
+    // Marge a droite : colle au bord de la fenetre, le bouton est peu lisible.
+    auto* quitBox = new QWidget;
+    auto* quitLayout = new QHBoxLayout(quitBox);
+    quitLayout->setContentsMargins(0, 0, 10, 0);
+    quitLayout->addWidget(quitBtn);
+    menuBar()->setCornerWidget(quitBox, Qt::TopRightCorner);
+
     // Analyse : le flux de travail sur le site courant, puis la synchro globale.
     QMenu* analyse = menuBar()->addMenu("Analyse");
     QAction* actDownload = analyse->addAction("Télécharger les logs du site");
@@ -731,6 +764,9 @@ void MainWindow::buildUi() {
     connect(githubPage_, &GitHubPage::collectorChosen, this, &MainWindow::pinCollectorUrl);
     connect(githubPage_, &GitHubPage::analyticsChosen, this, &MainWindow::pinAnalyticsUrl);
     connect(githubPage_, &GitHubPage::pushConfigRequested, this, &MainWindow::pushGithubConfig);
+    connect(githubPage_, &GitHubPage::activityStarted, this, &MainWindow::beginBusy);
+    connect(githubPage_, &GitHubPage::activityStep, this, &MainWindow::showActivity);
+    connect(githubPage_, &GitHubPage::activityEnded, this, &MainWindow::endBusy);
     applyGithubServices();
 
     // --- En-tete : site + analyser + periode ---
@@ -1142,26 +1178,27 @@ void MainWindow::buildUi() {
 
     // --- Barre de statut ---
     statusBar()->showMessage("Prêt.");
+    // Activite en cours, dans la barre du bas : elle n'occupe aucune place dans la page, donc
+    // rien ne se decale quand un travail commence. Le symbole tournant reste visible quel que
+    // soit le theme (une barre « indeterminee » ne se dessine pas avec la feuille de style de
+    // l'application) ; la barre n'apparait que lorsque l'avancement est connu.
+    busyRow_ = new QWidget;
+    auto* busyLayout = new QHBoxLayout(busyRow_);
+    busyLayout->setContentsMargins(0, 0, 0, 0);
     progressBar_ = new QProgressBar;
-    progressBar_->setMaximumWidth(220);
-    progressBar_->setTextVisible(true);
+    progressBar_->setFixedSize(220, 16);
+    progressBar_->setRange(0, 100);
     progressBar_->setVisible(false);
-    statusBar()->addPermanentWidget(progressBar_);
-
-    // Indicateur d'activite des travaux d'arriere-plan : un symbole qui tourne reste visible
-    // quel que soit le theme (une barre « indeterminee » ne se dessine pas avec la feuille de
-    // style de l'application).
+    busyLayout->addWidget(progressBar_);
     busyLabel_ = new QLabel;
-    busyLabel_->setVisible(false);
-    busyLabel_->setProperty("muted", true);
-    statusBar()->addPermanentWidget(busyLabel_);
+    busyLabel_->setTextFormat(Qt::PlainText);
+    busyLayout->addWidget(busyLabel_);
+    busyLayout->addStretch();
+    busyRow_->setVisible(false);
+    statusBar()->addPermanentWidget(busyRow_, 1);   // barre a gauche, texte a sa suite
     busyTimer_ = new QTimer(this);
     busyTimer_->setInterval(140);
-    connect(busyTimer_, &QTimer::timeout, this, [this] {
-        static const QStringList frames{QStringLiteral("◐"), QStringLiteral("◓"), QStringLiteral("◑"), QStringLiteral("◒")};
-        busyFrame_ = (busyFrame_ + 1) % frames.size();
-        busyLabel_->setText(frames[busyFrame_] + QStringLiteral(" travail en cours"));
-    });
+    connect(busyTimer_, &QTimer::timeout, this, [this] { ++busyFrame_; updateActivity(); });
     statusRight_ = new QLabel;
     statusBar()->addPermanentWidget(statusRight_);
 
@@ -1334,13 +1371,7 @@ void MainWindow::onOpenSettings() {
                 "l'onglet morfCollector, ou vérifiez qu'il tourne.");
             return;
         }
-        collectorsync::SyncResult r;
-        bool haveRead = false;
-        for (const QString& u : all) {
-            const collectorsync::SyncResult one =
-                collectorsync::synchronize(u, config_, configFilePath(), /*forceCredentials=*/true);
-            if (u == readUrl || !haveRead) { r = one; haveRead = true; }
-        }
+        pushConfigToCollectors(all, readUrl, [this, all, readUrl](const collectorsync::SyncResult& r) {
         if (!r.ok) {
             showBanner(BannerLevel::Error, "Envoi refusé : " + r.error.toHtmlEscaped());
             if (githubPage_)
@@ -1364,6 +1395,7 @@ void MainWindow::onOpenSettings() {
                     QStringLiteral("Configuration envoyée (%1). Collecteur lu : %2")
                         .arg(all.size()).arg(readUrl));
         }
+        });
     }
 }
 
@@ -1448,7 +1480,7 @@ bool MainWindow::whitelistSsh(const SiteConfig& site, QString& error) {
 
 // Resultat d'un telechargement SFTP calcule en arriere-plan (aucun widget n'y est touche).
 struct SftpOutcome {
-    enum class Kind { Done, ConnectFailed, ListFailed, NoFiles, NoneMatch } kind = Kind::Done;
+    enum class Kind { Done, WhitelistFailed, ConnectFailed, ListFailed, NoFiles, NoneMatch } kind = Kind::Done;
     QString detail;                       // erreur technique
     int downloaded = 0, skipped = 0, ignored = 0, failed = 0;
     int updated = 0;                      // parmi downloaded : fichier deja en cache mais dont la taille a change
@@ -1460,13 +1492,22 @@ struct SftpOutcome {
 
 void MainWindow::postProgress(int percent) {
     QMetaObject::invokeMethod(this, [this, percent] {
-        progressBar_->setRange(0, 100);
         progressBar_->setValue(percent);
         progressBar_->setVisible(true);
     }, Qt::QueuedConnection);
 }
 
 void MainWindow::sftpWork(SftpOutcome& out, const SiteConfig& site, const std::string& cacheRoot) {
+    // Etape prealable : autoriser l'IP courante sur le pare-feu o2switch (jeton cPanel).
+    if (!site.cpanelToken.empty()) {
+        postStatus("Autorisation du pare-feu o2switch (API cPanel) …");
+        QString wlErr;
+        if (!whitelistSsh(site, wlErr)) {
+            out.kind = SftpOutcome::Kind::WhitelistFailed;
+            out.detail = wlErr;
+            return;
+        }
+    }
     postStatus("Connexion SFTP à " + QString::fromStdString(site.host) + " …");
     SftpClient client;
     std::string err;
@@ -1570,25 +1611,6 @@ void MainWindow::startSftpSync(const SiteConfig& siteIn, bool analyzeAfter, std:
     const SiteConfig site = siteIn;   // copie : le fil de travail ne lit jamais config_
     const QString siteLabel = QString::fromStdString(site.name).toHtmlEscaped();
 
-    // Etape prealable : autoriser l'IP courante sur le pare-feu o2switch. Reseau en boucle locale
-    // (la fenetre reste vivante) ; le drapeau syncBusy_ interdit toute relance pendant ce temps.
-    if (!site.cpanelToken.empty()) {
-        beginBusy("Autorisation du pare-feu o2switch (API cPanel) …");
-        QString wlErr;
-        const bool ok = whitelistSsh(site, wlErr);
-        endBusy();
-        if (!ok) {
-            syncBusy_ = false;
-            statusBar()->showMessage("Échec de l'autorisation pare-feu.");
-            showBanner(BannerLevel::Error,
-                "<b>Pare-feu o2switch : autorisation refusée.</b><br>"
-                "Vérifiez le <b>jeton d'API cPanel</b> dans la configuration du site. "
-                "Détail : " + wlErr.toHtmlEscaped());
-            if (done) done();
-            return;
-        }
-    }
-
     auto out = std::make_shared<SftpOutcome>();
     const std::string cacheRoot = config_.cacheRoot;
     beginBusy("Connexion SFTP à " + QString::fromStdString(site.host) + " …");
@@ -1596,13 +1618,18 @@ void MainWindow::startSftpSync(const SiteConfig& siteIn, bool analyzeAfter, std:
     runInBackground([this, out, site, cacheRoot] { sftpWork(*out, site, cacheRoot); },
                     [this, out, site, siteLabel, analyzeAfter, done] {
         endBusy();
-        progressBar_->setVisible(false);
         syncBusy_ = false;
         const SftpOutcome& o = *out;
         using K = SftpOutcome::Kind;
         bool analyse = false;
 
-        if (o.kind == K::ConnectFailed) {
+        if (o.kind == K::WhitelistFailed) {
+            statusBar()->showMessage("Échec de l'autorisation pare-feu.");
+            showBanner(BannerLevel::Error,
+                "<b>Pare-feu o2switch : autorisation refusée.</b><br>"
+                "Vérifiez le <b>jeton d'API cPanel</b> dans la configuration du site. "
+                "Détail : " + o.detail.toHtmlEscaped());
+        } else if (o.kind == K::ConnectFailed) {
             statusBar()->showMessage("Échec de la connexion SFTP.");
             showBanner(BannerLevel::Error,
                 "<b>Connexion SFTP impossible</b> à " + QString::fromStdString(site.host).toHtmlEscaped() + ".<br>"
@@ -1811,23 +1838,35 @@ QString MainWindow::ensureAnalytics() {
         // (DHCP, ancien Pi) alors qu'un morfAnalytics vivant est connu par le beacon : on
         // se rabat dessus plutot que d'ouvrir une page injoignable.
         const qint64 now = QDateTime::currentSecsSinceEpoch();
-        if (analyticsCheckedFor_ == pinned && now - analyticsCheckedAt_ < 60)
-            return analyticsLive_;
-        QString chosen = pinned;
-        bool answered = analyticsAnswers(pinned);
-        if (!answered) {
-            for (auto it = analyticsSeen_.constBegin(); it != analyticsSeen_.constEnd(); ++it) {
-                if (it.key() != pinned && analyticsAnswers(it.key())) { chosen = it.key(); answered = true; break; }
-            }
-            if (answered)
-                statusBar()->showMessage(QString("L'adresse morfAnalytics épinglée (%1) ne répond pas : "
-                    "utilisation de %2. Mettre à jour l'adresse épinglée dans la configuration.").arg(pinned, chosen), 15000);
+        const bool fresh = analyticsCheckedFor_ == pinned && now - analyticsCheckedAt_ < 60;
+        if (!fresh && !analyticsProbing_) {
+            // Sonde hors de l'interface : en attendant, la derniere adresse retenue sert.
+            analyticsProbing_ = true;
+            const QStringList seen = analyticsSeen_.keys();
+            auto found = std::make_shared<QString>();
+            runInBackground([found, pinned, seen] {
+                if (analyticsAnswers(pinned)) { *found = pinned; return; }
+                for (const QString& url : seen)
+                    if (url != pinned && analyticsAnswers(url)) { *found = url; return; }
+            }, [this, found, pinned] {
+                analyticsProbing_ = false;
+                const QString before = analyticsCheckedFor_ == pinned ? analyticsLive_ : pinned;
+                analyticsLive_ = found->isEmpty() ? pinned : *found;
+                analyticsCheckedFor_ = pinned;
+                // Rien ne repond : recontroler bientot (15 s) au lieu de figer l'echec une minute.
+                const qint64 checked = QDateTime::currentSecsSinceEpoch();
+                analyticsCheckedAt_ = found->isEmpty() ? checked - 45 : checked;
+                if (!found->isEmpty() && *found != pinned)
+                    statusBar()->showMessage(QString("L'adresse morfAnalytics épinglée (%1) ne répond pas : "
+                        "utilisation de %2. Mettre à jour l'adresse épinglée dans la configuration.")
+                        .arg(pinned, *found), 15000);
+                if (analyticsLive_ != before) {
+                    applyGithubServices();
+                    flushPendingReports();
+                }
+            });
         }
-        analyticsLive_ = chosen;
-        analyticsCheckedFor_ = pinned;
-        // Rien ne repond : on recontrole bientot (15 s) au lieu de figer l'echec une minute.
-        analyticsCheckedAt_ = answered ? now : now - 45;
-        return chosen;
+        return analyticsCheckedFor_ == pinned ? analyticsLive_ : pinned;
     }
     const QString col = !config_.collectorUrl.empty()
         ? QString::fromStdString(config_.collectorUrl) : collectorUrl_;
@@ -1884,13 +1923,7 @@ void MainWindow::pushGithubConfig() {
                 "Aucun collecteur : envoi impossible. Choisissez-en un dans la liste."));
         return;
     }
-    collectorsync::SyncResult r;
-    bool haveRead = false;
-    for (const QString& u : all) {
-        const collectorsync::SyncResult one =
-            collectorsync::synchronize(u, config_, configFilePath(), /*forceCredentials=*/true);
-        if (u == readUrl || !haveRead) { r = one; haveRead = true; }
-    }
+    pushConfigToCollectors(all, readUrl, [this, all, readUrl](const collectorsync::SyncResult& r) {
     if (!r.ok) {
         showBanner(BannerLevel::Error, "Envoi refusé : " + r.error.toHtmlEscaped());
         if (githubPage_)
@@ -1913,6 +1946,34 @@ void MainWindow::pushGithubConfig() {
         githubPage_->setNotice(
             QStringLiteral("Configuration envoyée au collecteur lu : %1 (révision %2).")
                 .arg(readUrl).arg(r.revision));
+    });
+}
+
+void MainWindow::pushConfigToCollectors(const QStringList& all, const QString& readUrl,
+                                        std::function<void(const collectorsync::SyncResult&)> done) {
+    if (syncBusy_) {
+        showBanner(BannerLevel::Info, "Une synchronisation est en cours : réessayez dans un instant.");
+        return;
+    }
+    syncBusy_ = true;
+    beginBusy("Envoi de la configuration à morfCollector…");
+    auto result = std::make_shared<collectorsync::SyncResult>();
+    runInBackground([result, all, readUrl, cfg = config_, path = configFilePath()] {
+        bool haveRead = false;
+        for (const QString& u : all) {
+            const collectorsync::SyncResult one =
+                collectorsync::synchronize(u, cfg, path, /*forceCredentials=*/true);
+            if (u == readUrl || !haveRead) { *result = one; haveRead = true; }
+        }
+    }, [this, result, done = std::move(done)] {
+        endBusy();
+        syncBusy_ = false;
+        done(*result);
+        if (startupRerun_) {
+            startupRerun_ = false;
+            startupCollectorSync();
+        }
+    });
 }
 
 // Tous les collecteurs à qui pousser le manifeste (redondance d'archive : « les
@@ -1943,24 +2004,10 @@ void MainWindow::runInBackground(std::function<void()> work, std::function<void(
         }));
 }
 
-// Variante qui conserve la semantique « la fonction rend la main quand c'est fini » (les
-// enchainements sequentiels en dependent) tout en laissant la fenetre se redessiner : on
-// attend dans une boucle d'evenements qui ignore les clics et frappes (pas de reentrance).
-void MainWindow::runPumped(const QString& text, const std::function<void()>& work) {
-    beginBusy(text);
-    QEventLoop loop;
-    QThreadPool::globalInstance()->start(QRunnable::create([&loop, &work] {
-        work();
-        QMetaObject::invokeMethod(&loop, [&loop] { loop.quit(); }, Qt::QueuedConnection);
-    }));
-    loop.exec(QEventLoop::ExcludeUserInputEvents);
-    endBusy();
-}
-
 void MainWindow::postStatus(const QString& text) {
     QMetaObject::invokeMethod(this, [this, text] {
-        statusBar()->showMessage(text);
-        if (busyCount_ > 0) busyText_ = text;   // le detail d'activite suit l'etape courante
+        if (busyCount_ > 0) { busyText_ = text; updateActivity(); }   // suit l'etape courante
+        else statusBar()->showMessage(text);
     }, Qt::QueuedConnection);
 }
 
@@ -1968,19 +2015,38 @@ void MainWindow::beginBusy(const QString& text) {
     if (busyCount_++ == 0)
         busySince_ = QDateTime::currentSecsSinceEpoch();
     busyText_ = text;
-    if (busyLabel_ && busyTimer_) {
-        busyLabel_->setText(QStringLiteral("◐ travail en cours"));
-        busyLabel_->setVisible(true);
+    if (busyCount_ == 1 && busyRow_) {
+        progressBar_->setVisible(false);
+        busyRow_->setVisible(true);
         busyTimer_->start();
     }
-    statusBar()->showMessage(text);
+    updateActivity();
+    statusBar()->clearMessage();
+}
+
+void MainWindow::showActivity(const QString& text, int percent) {
+    busyText_ = text;
+    if (progressBar_) {
+        if (percent >= 0) progressBar_->setValue(percent);
+        progressBar_->setVisible(percent >= 0);
+    }
+    updateActivity();
+}
+
+void MainWindow::updateActivity() {
+    if (!busyLabel_ || busyCount_ <= 0)
+        return;
+    static const QStringList frames{QStringLiteral("◐"), QStringLiteral("◓"), QStringLiteral("◑"), QStringLiteral("◒")};
+    const qint64 secs = QDateTime::currentSecsSinceEpoch() - busySince_;
+    busyLabel_->setText(QStringLiteral("%1  %2  (%3 s)")
+                            .arg(frames[busyFrame_ % frames.size()], busyText_).arg(secs));
 }
 
 void MainWindow::endBusy() {
     if (busyCount_ > 0) --busyCount_;
-    if (busyCount_ == 0 && busyLabel_ && busyTimer_) {
+    if (busyCount_ == 0 && busyRow_) {
         busyTimer_->stop();
-        busyLabel_->setVisible(false);
+        busyRow_->setVisible(false);
     }
     // Plus aucun travail : le dernier message d'etape (« Rattrapage… ») ne doit pas rester colle.
     // Les callbacks de fin affichent ensuite leur propre resultat, apres cet appel.
@@ -2029,12 +2095,21 @@ void MainWindow::runCollectorWork(std::shared_ptr<CollectorWork> w, const QStrin
             });
 
         // Rattrapage : recopie de ce que le collecteur a recolte (comparaison des tailles).
+        // Avancement commun a tous les sites, qui progressent en parallele.
+        std::atomic<int> filesTotal{0}, filesDone{0};
+        const auto progress = [this, &filesTotal, &filesDone](int addTotal, int addDone) {
+            const int total = filesTotal += addTotal;
+            const int done = filesDone += addDone;
+            if (total <= 0) return;
+            postStatus(QString("Rattrapage morfCollector : %1 / %2 fichier(s)").arg(done).arg(total));
+            postProgress(done * 100 / total);
+        };
+        postStatus(QStringLiteral("Rattrapage morfCollector…"));
         std::vector<std::future<collectorsync::FillResult>> fills;
         for (const SiteConfig& s : w->cfg.sites)
-            fills.push_back(std::async(std::launch::async, [this, w, &s] {
-                return collectorsync::fillCache(w->readUrl, s, w->cfg.cacheRoot, &cancel_);
+            fills.push_back(std::async(std::launch::async, [this, w, &s, &progress] {
+                return collectorsync::fillCache(w->readUrl, s, w->cfg.cacheRoot, &cancel_, progress);
             }));
-        postStatus(QStringLiteral("Rattrapage morfCollector…"));
         for (size_t i = 0; i < fills.size(); ++i) {
             const collectorsync::FillResult f = fills[i].get();
             const SiteConfig& s = w->cfg.sites[i];
@@ -2045,6 +2120,8 @@ void MainWindow::runCollectorWork(std::shared_ptr<CollectorWork> w, const QStrin
                                     .arg(QString::fromStdString(s.name).toHtmlEscaped()).arg(f.downloaded);
             if (!f.ok) w->problems << QString::fromStdString(s.name);
         }
+        if (gh.valid() && gh.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            postStatus(QStringLiteral("Rattrapage GitHub depuis morfCollector…"));
         if (gh.valid())
             w->githubSnapshots = gh.get();
     }, [this, done = std::move(done)] {
@@ -2160,7 +2237,9 @@ void MainWindow::consolidateStaleSites() {
     runInBackground([this, jobs, results, cacheRoot, fromStr, toStr] {
         for (size_t i = 0; i < jobs->size(); ++i) {
             if (cancel_) return;
-            postStatus(QString("Historique web : analyse de %1 …").arg(QString::fromStdString((*jobs)[i].site.name)));
+            postStatus(QString("Historique web : analyse de %1 (%2/%3)…")
+                           .arg(QString::fromStdString((*jobs)[i].site.name)).arg(i + 1).arg(jobs->size()));
+            if (jobs->size() > 1) postProgress(static_cast<int>(i * 100 / jobs->size()));
             (*results)[i] = siteanalysis::computeSite(cacheRoot, (*jobs)[i].site, fromStr, toStr, /*wantFull=*/true);
         }
     }, [this, jobs, results] {
@@ -2302,21 +2381,19 @@ void MainWindow::buildCopiesTab() {
     auto* collectBtn = new QPushButton("Collecter maintenant");
     connect(collectBtn, &QPushButton::clicked, this, [this, needSource]{
         const QString id = needSource(); if (id.isEmpty()) return;
-        CollectorClient::collectNow(collectorUrl_, id);
+        runInBackground([url = collectorUrl_, id] { CollectorClient::collectNow(url, id); }, {});
         statusBar()->showMessage("Collecte demandée au collecteur…");
         QTimer::singleShot(1500, this, [this]{ refreshCopies(); });
     });
     auto* suspendBtn = new QPushButton("Suspendre");
     connect(suspendBtn, &QPushButton::clicked, this, [this, needSource]{
         const QString id = needSource(); if (id.isEmpty()) return;
-        CollectorClient::suspend(collectorUrl_, id);
-        refreshCopies();
+        runInBackground([url = collectorUrl_, id] { CollectorClient::suspend(url, id); }, [this] { refreshCopies(); });
     });
     auto* resumeBtn = new QPushButton("Reprendre");
     connect(resumeBtn, &QPushButton::clicked, this, [this, needSource]{
         const QString id = needSource(); if (id.isEmpty()) return;
-        CollectorClient::resume(collectorUrl_, id);
-        refreshCopies();
+        runInBackground([url = collectorUrl_, id] { CollectorClient::resume(url, id); }, [this] { refreshCopies(); });
     });
     actions->addWidget(collectBtn);
     actions->addWidget(suspendBtn);
@@ -2398,7 +2475,14 @@ void MainWindow::refreshCopies() {
         return;
     }
 
-    const CollectorClient::Reply st = CollectorClient::getStatus(url);
+    copiesStatus_->setText("Interrogation du collecteur…");
+    auto st_ = std::make_shared<CollectorClient::Reply>();
+    auto s_ = std::make_shared<CollectorClient::Reply>();
+    runInBackground([url, st_, s_] {
+        *st_ = CollectorClient::getStatus(url);
+        *s_ = CollectorClient::getSources(url);
+    }, [this, st_, s_] {
+    const CollectorClient::Reply& st = *st_;
     const QJsonObject m = st.json.value("metrics").toObject();
     copiesStatus_->setText(QString(
         "Collecteur <b>%1</b> - %2 objet(s), %3 conservés, dernière collecte %4, %5 erreur(s).")
@@ -2408,7 +2492,7 @@ void MainWindow::refreshCopies() {
         .arg(whenTs(static_cast<qint64>(m.value("last_collect_ts").toDouble())))
         .arg(m.value("errors").toInt(0)));
 
-    const CollectorClient::Reply s = CollectorClient::getSources(url);
+    const CollectorClient::Reply& s = *s_;
     const QJsonArray arr = s.json.value("sources").toArray();
     copiesSourcesTable_->setRowCount(arr.size());
     int r = 0;
@@ -2425,6 +2509,7 @@ void MainWindow::refreshCopies() {
         ++r;
     }
     copiesObjectsTable_->setRowCount(0);
+    });
 }
 
 void MainWindow::loadCopiesObjects() {
@@ -2436,7 +2521,15 @@ void MainWindow::loadCopiesObjects() {
     if (!it) return;
     const QString id = it->data(Qt::UserRole).toString();
 
-    const CollectorClient::Reply o = CollectorClient::getObjects(collectorUrl_, id);
+    auto reply = std::make_shared<CollectorClient::Reply>();
+    runInBackground([url = collectorUrl_, id, reply] { *reply = CollectorClient::getObjects(url, id); },
+                    [this, id, reply] {
+    const int cur = copiesSourcesTable_->currentRow();
+    auto* sel = cur >= 0 ? copiesSourcesTable_->item(cur, 0) : nullptr;
+    if (!sel || sel->data(Qt::UserRole).toString() != id)
+        return;   // la selection a change pendant la lecture
+    const CollectorClient::Reply& o = *reply;
+    copiesObjectsTable_->setRowCount(0);
     const QJsonArray arr = o.json.value("objects").toArray();
     copiesObjectsTable_->setRowCount(arr.size());
     int row = 0;
@@ -2449,6 +2542,7 @@ void MainWindow::loadCopiesObjects() {
         copiesObjectsTable_->setItem(row, 2, new QTableWidgetItem(humanSize(static_cast<qint64>(j.value("size").toDouble()))));
         ++row;
     }
+    });
 }
 
 void MainWindow::onAnalyze() {
@@ -2493,36 +2587,41 @@ void MainWindow::onAnalyze() {
     const QString siteId = QString::fromStdString(analysed->id);
     const QMap<QString, qint64> sizes = siteanalysis::siteLogSizes(config_.cacheRoot, *analysed);
     const bool consolidate = web && !siteId.isEmpty() && !sizes.isEmpty() && web->needsConsolidation(siteId, sizes);
-    siteanalysis::Result res;
-    {
-        // Lecture et analyse des .gz dans un fil de travail : la fenetre reste vivante.
-        const SiteConfig siteCopy = *analysed;
-        const std::string cacheRoot = config_.cacheRoot;
-        runPumped(QString("Analyse de %1…").arg(QString::fromStdString(siteName)), [&] {
-            res = siteanalysis::computeSite(cacheRoot, siteCopy, fromStr, toStr, consolidate, /*keepEntries=*/true);
-        });
-    }
-    if (consolidate)
-        web->consolidate(siteId, res.full, res.sizes);
-    entries_ = std::move(res.entries);
-    const unsigned long long totalBytes = res.totalBytes;
-    lastStats_ = std::move(res.stats);
-    displayStats(lastStats_);
-    publishAnalytics();
+    // Lecture et analyse des .gz en arriere-plan : les boutons restent utilisables.
+    const int gen = ++analyzeGen_;
+    const SiteConfig siteCopy = *analysed;
+    const std::string cacheRoot = config_.cacheRoot;
+    const QString period = QString("%1 → %2").arg(fromDate_->date().toString("dd/MM/yyyy"),
+                                                  toDate_->date().toString("dd/MM/yyyy"));
+    const int files = static_cast<int>(logs.size());
+    auto res = std::make_shared<siteanalysis::Result>();
+    beginBusy(QString("Analyse de %1…").arg(QString::fromStdString(siteName)));
+    runInBackground([res, cacheRoot, siteCopy, fromStr, toStr, consolidate] {
+        *res = siteanalysis::computeSite(cacheRoot, siteCopy, fromStr, toStr, consolidate, /*keepEntries=*/true);
+    }, [this, res, gen, siteCopy, siteId, consolidate, period, files] {
+        endBusy();
+        WebAuthorityStore* store = webStore();
+        if (consolidate && store)
+            store->consolidate(siteId, res->full, res->sizes);
+        postReport(siteanalysis::buildReport(siteCopy, res->stats, store));
+        refreshSitesOverview();
+        if (gen != analyzeGen_)
+            return;   // une analyse plus recente a ete demandee : son affichage prime
+        entries_ = std::move(res->entries);
+        const unsigned long long totalBytes = res->totalBytes;
+        lastStats_ = std::move(res->stats);
+        displayStats(lastStats_);
 
-    // Ligne d'en-tete permanente.
-    metaHeader_->setText(QString(
-        "Site : %1      Période : %2 → %3      %4 fichier(s) - %5")
-        .arg(QString::fromStdString(siteName),
-             fromDate_->date().toString("dd/MM/yyyy"),
-             toDate_->date().toString("dd/MM/yyyy"))
-        .arg(logs.size())
-        .arg(humanSize(totalBytes)));
+        // Ligne d'en-tete permanente.
+        metaHeader_->setText(QString("Site : %1      Période : %2      %3 fichier(s) - %4")
+            .arg(QString::fromStdString(siteCopy.name), period)
+            .arg(files)
+            .arg(humanSize(totalBytes)));
 
-    statusBar()->showMessage("Analyse terminée.");
-    statusRight_->setText("Dernière analyse : " +
-        QDateTime::currentDateTime().toString("dd/MM/yyyy HH:mm:ss") + "  ✓");
-    refreshSitesOverview();
+            statusBar()->showMessage("Analyse terminée.");
+        statusRight_->setText("Dernière analyse : " +
+            QDateTime::currentDateTime().toString("dd/MM/yyyy HH:mm:ss") + "  ✓");
+    });
 }
 
 WebAuthorityStore* MainWindow::webStore() {

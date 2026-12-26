@@ -2,6 +2,36 @@
 
 The format is inspired by [Keep a Changelog](https://keepachangelog.com/en/).
 
+## [1.36.1] - 2026-12-26
+
+### Fixed
+
+- The Quit button keeps a normal margin from the right edge of the window.
+
+## [1.36.0] - 2026-12-26
+
+### Added
+
+- Icon-only Quit button at the right of the menu bar, as in Ant Renamer Qt.
+
+### Changed
+
+- The interface stays usable while working: GitHub collection, catch-up, acknowledgements and publication, log analysis, configuration push, morfAnalytics probe, o2switch firewall authorisation and the Local copies tab no longer run their network calls on the interface thread.
+- Activity progress is shown on the left of the status bar, bar first, then the step and elapsed time.
+
+## [1.35.1] - 2026-12-26
+
+### Fixed
+
+- The activity spinner, step, elapsed time and progress bar now sit in the bottom status bar: the page no longer shifts down when work starts.
+
+## [1.35.0] - 2026-12-26
+
+### Changed
+
+- An activity strip above both the Sites and GitHub views shows a spinner, the current step, the elapsed time and, when the total is known, a progress bar: catch-up from morfCollector, SFTP download, web history analysis, GitHub collection, catch-up and publication. It replaces the small spinner of the status bar.
+- The GitHub page disables its collect, catch-up and send buttons while it is working.
+
 ## [1.34.5] - 2026-12-24
 
 ### Changed

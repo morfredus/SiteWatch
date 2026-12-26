@@ -327,7 +327,8 @@ SyncResult synchronize(const QString& baseUrl, const Config& cfg,
 }
 
 FillResult fillCache(const QString& baseUrl, const SiteConfig& site,
-                     const std::string& cacheRoot, const std::atomic<bool>* cancel) {
+                     const std::string& cacheRoot, const std::atomic<bool>* cancel,
+                     const std::function<void(int, int)>& progress) {
     FillResult r;
     CollectorClient::Reply objs = CollectorClient::getObjects(baseUrl, QString::fromStdString(site.id));
     if (!objs.ok()) {
@@ -340,9 +341,15 @@ FillResult fillCache(const QString& baseUrl, const SiteConfig& site,
     std::error_code ec;
     fs::create_directories(dir, ec);
 
-    for (const QJsonValue& v : objs.json.value(QStringLiteral("objects")).toArray()) {
+    const QJsonArray objects = objs.json.value(QStringLiteral("objects")).toArray();
+    if (progress) progress(objects.size(), 0);
+    bool first = true;
+    for (const QJsonValue& v : objects) {
         if (cancel && cancel->load())
             break;
+        // Compte le fichier precedent comme traite (les `continue` ci-dessous en tiennent compte).
+        if (progress && !first) progress(0, 1);
+        first = false;
         const QJsonObject o = v.toObject();
         const QString name = o.value(QStringLiteral("original_name")).toString();
         const qint64  size = static_cast<qint64>(o.value(QStringLiteral("size")).toDouble());
@@ -376,6 +383,7 @@ FillResult fillCache(const QString& baseUrl, const SiteConfig& site,
         CollectorClient::consumeObject(baseUrl, oid);   // ecrit en cache : accuse de reception
     }
 
+    if (progress && !first) progress(0, 1);
     r.ok = r.error.isEmpty();
     return r;
 }

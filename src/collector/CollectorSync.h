@@ -9,6 +9,7 @@
 #include <QStringList>
 #include <QJsonObject>
 #include <atomic>
+#include <functional>
 #include <string>
 #include "config/Config.h"
 
@@ -61,7 +62,9 @@ SyncResult synchronize(const QString& baseUrl, const Config& cfg,
 // originaux absents, ou presents mais de taille differente (donnees plus
 // recentes). Meme disposition de cache que le telechargement direct.
 // `cancel` (facultatif) : arret propre entre deux fichiers quand l'application se ferme.
+// `progress` (facultatif) : ajouts au total de fichiers, puis aux fichiers traites.
 FillResult fillCache(const QString& baseUrl, const SiteConfig& site,
-                     const std::string& cacheRoot, const std::atomic<bool>* cancel = nullptr);
+                     const std::string& cacheRoot, const std::atomic<bool>* cancel = nullptr,
+                     const std::function<void(int addTotal, int addDone)>& progress = {});
 
 } // namespace collectorsync

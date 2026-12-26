@@ -42,6 +42,7 @@ class QPushButton;
 class QToolButton;
 class QStackedWidget;
 class GitHubPage;
+namespace collectorsync { struct SyncResult; }
 QT_BEGIN_NAMESPACE
 class QChartView;
 QT_END_NAMESPACE
@@ -152,11 +153,12 @@ private:
     void startSftpSync(const SiteConfig& site, bool analyzeAfter, std::function<void()> done);
     void sftpWork(SftpOutcome& out, const SiteConfig& site, const std::string& cacheRoot);
     void postProgress(int percent);
-    // Meme principe mais la fonction ne rend la main qu'a la fin (enchainements sequentiels) ;
-    // la fenetre se redessine pendant l'attente, sans accepter de clic.
-    void runPumped(const QString& text, const std::function<void()>& work);
+    void showActivity(const QString& text, int percent);   // etape + barre (percent < 0 : inconnu)
+    void updateActivity();
+    void pushConfigToCollectors(const QStringList& all, const QString& readUrl,
+                                std::function<void(const collectorsync::SyncResult&)> done);
     void postStatus(const QString& text);   // message de barre d'etat depuis un fil de travail
-    void beginBusy(const QString& text);    // indicateur d'activite (barre de progression)
+    void beginBusy(const QString& text);    // activite dans la barre d'etat (animation + progression)
     void endBusy();
     void postReport(const QJsonObject& body);   // POST asynchrone de la synthese vers morfAnalytics
     void flushPendingReports();                 // renvoie les syntheses non publiees (morfAnalytics enfin joignable)
@@ -211,10 +213,13 @@ private:
     QString busyText_;                    // libelle du travail en cours (declare en activity/1)
     qint64  busySince_ = 0;               // debut (epoch s) du travail en cours
     int  busyCount_ = 0;                  // taches d'arriere-plan actives (indicateur d'activite)
-    QLabel* busyLabel_ = nullptr;         // indicateur tournant de la barre d'etat
+    QWidget* busyRow_ = nullptr;          // activite en cours, dans la barre d'etat
+    QLabel* busyLabel_ = nullptr;         // symbole tournant, etape en cours, temps ecoule
     QTimer* busyTimer_ = nullptr;
     int  busyFrame_ = 0;
     QMap<QString, QJsonObject> pendingReports_;   // site_id -> derniere synthese non publiee
+    int  analyzeGen_ = 0;                 // generation de l'analyse affichee
+    bool analyticsProbing_ = false;       // sonde morfAnalytics en cours
     int  overviewGen_ = 0;                // generation du tableau de synthese (ecarte un resultat perime)
     QString analyticsLive_;          // morfAnalytics retenu (epingle s'il repond, sinon un autre vu)
     QString analyticsCheckedFor_;    // adresse epinglee pour laquelle analyticsLive_ a ete calcule

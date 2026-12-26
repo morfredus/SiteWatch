@@ -86,6 +86,10 @@ dans SiteWatch, complète les absences depuis morfCollector, puis actualise
 l'écran. **Actualiser** relit seulement le déjà connu. morfAnalytics reçoit
 cette consolidation (`POST /github/ingest`) et n'analyse rien d'autre.
 
+Pendant tout travail (rattrapage depuis morfCollector, téléchargement SFTP, analyse,
+collecte ou publication GitHub), la barre du bas indique, à gauche,
+l'étape en cours, le temps écoulé et, quand le total est connu, une barre de progression.
+
 **Rapatrier depuis le collecteur** récupère les instantanés `github-traffic/1`
 que morfCollector a déjà archivés sur le Pi, **sans appeler l'API GitHub** : il
 fonctionne donc même sans jeton local, et fait remonter les collectes

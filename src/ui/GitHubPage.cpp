@@ -6,6 +6,8 @@
 
 #include "ui/GitHubPage.h"
 #include "github/GitHubSync.h"
+#include <QRunnable>
+#include <QThreadPool>
 #include "collector/CollectorClient.h"
 #include "github/GitHubAuthorityStore.h"
 #include "github/GitHubTrafficClient.h"
@@ -149,8 +151,7 @@ GitHubPage::GitHubPage(QWidget* parent) : QWidget(parent) {
     analyticsBtn_ = new QPushButton(QStringLiteral("Analyses avancées GitHub"));
     analyticsBtn_->setEnabled(false);
     connect(analyticsBtn_, &QPushButton::clicked, this, [this] {
-        publishAuthority();
-        emit openAnalyticsRequested();
+        publishAuthority([this](const QString&) { emit openAnalyticsRequested(); });
     });
     row->addWidget(analyticsBtn_);
     row->addStretch();
@@ -254,6 +255,62 @@ void GitHubPage::updatePeerLabels() {
                                      .arg(describe(analytics_, analyticsUrl_)));
 }
 
+GitHubPage::Activity::Activity(GitHubPage* p, const QString& text, bool lockButtons)
+    : page(p), lock(lockButtons) {
+    if (lock && p->locks_++ == 0)
+        p->setActionsEnabled(false);
+    emit p->activityStarted(text);
+}
+
+GitHubPage::Activity::~Activity() {
+    if (!page)
+        return;
+    emit page->activityEnded();
+    if (lock && --page->locks_ == 0)
+        page->setActionsEnabled(true);
+}
+
+// La fenetre principale attend la fin du pool avant de se detruire : `this` reste valide.
+void GitHubPage::run(std::function<void()> work, std::function<void()> done) {
+    QThreadPool::globalInstance()->start(QRunnable::create(
+        [this, work = std::move(work), done = std::move(done)]() mutable {
+            work();
+            if (done)
+                QMetaObject::invokeMethod(this, std::move(done), Qt::QueuedConnection);
+        }));
+}
+
+void GitHubPage::acknowledge(const QVector<QJsonObject>& snapshots) {
+    run([url = collectorUrl_, snapshots] { githubsync::acknowledge(url, snapshots); }, {});
+}
+
+// Lit chez le collecteur (arriere-plan), verse en base (interface), acquitte (arriere-plan).
+void GitHubPage::catchUp(ActivityPtr activity, std::function<void(int)> then) {
+    auto snapshots = std::make_shared<QVector<QJsonObject>>();
+    run([this, cfg = config_, url = collectorUrl_, snapshots] {
+            *snapshots = githubsync::fetchSnapshots(cfg, url, nullptr,
+                [this](const QString& t, int done, int total) { step(t, done, total); });
+        },
+        [this, activity, snapshots, then = std::move(then)] {
+            int newDays = 0;
+            if (ensureStore()) {
+                newDays = githubsync::ingest(*store_, *snapshots);
+                acknowledge(*snapshots);
+            }
+            then(newDays);
+        });
+}
+
+void GitHubPage::step(const QString& text, int done, int total) {
+    emit activityStep(text, total > 0 ? done * 100 / total : -1);
+}
+
+void GitHubPage::setActionsEnabled(bool enabled) {
+    collectBtn_->setEnabled(enabled);
+    catchUpBtn_->setEnabled(enabled);
+    pushBtn_->setEnabled(enabled);
+}
+
 bool GitHubPage::ensureStore() {
     if (config_.cacheRoot.empty()) {
         next_->setText(QStringLiteral(
@@ -349,31 +406,43 @@ void GitHubPage::collectNow() {
     if (!ensureStore())
         return;
 
-    QApplication::setOverrideCursor(Qt::WaitCursor);
-    int ok = 0, fail = 0;
-    QString lastErr;
+    const auto activity = std::make_shared<Activity>(this, QStringLiteral("Collecte GitHub…"));
     const QString owner = QString::fromStdString(config_.github.owner);
-    for (const GitHubRepoConfig& repo : config_.github.repositories) {
-        if (!repo.enabled)
-            continue;
-        const GitHubTrafficClient::Result got =
-            GitHubTrafficClient::fetch(owner, QString::fromStdString(repo.name), token);
-        if (!got.ok) {
-            ++fail;
-            lastErr = got.error;
-            continue;
-        }
-        store_->ingestSnapshot(got.snapshot, QStringLiteral("github-direct"));
-        ++ok;
-        QApplication::processEvents();
-    }
-    catchUpFromCollector();
-    publishAuthority();
-    QApplication::restoreOverrideCursor();
-    next_->setText(QStringLiteral("Collecte directe : %1 ok, %2 échec%3")
-                       .arg(ok).arg(fail)
-                       .arg(lastErr.isEmpty() ? QString() : QStringLiteral(" (") + lastErr + QLatin1Char(')')));
-    refresh();
+    QStringList repos;
+    for (const GitHubRepoConfig& repo : config_.github.repositories)
+        if (repo.enabled)
+            repos << QString::fromStdString(repo.name);
+
+    struct Fetched { QVector<QJsonObject> snapshots; int fail = 0; QString lastErr; };
+    auto got = std::make_shared<Fetched>();
+    run([this, owner, token, repos, got] {
+            for (int i = 0; i < repos.size(); ++i) {
+                step(QStringLiteral("GitHub : %1 (%2/%3)").arg(repos[i]).arg(i + 1).arg(repos.size()),
+                     i, static_cast<int>(repos.size()));
+                const GitHubTrafficClient::Result r = GitHubTrafficClient::fetch(owner, repos[i], token);
+                if (r.ok) {
+                    got->snapshots << r.snapshot;
+                } else {
+                    ++got->fail;
+                    got->lastErr = r.error;
+                }
+            }
+        },
+        [this, activity, got] {
+            if (!ensureStore())
+                return;
+            for (const QJsonObject& snap : got->snapshots)
+                store_->ingestSnapshot(snap, QStringLiteral("github-direct"));
+            catchUp(activity, [this, activity, got](int) {
+                publishAuthority([this, activity, got](const QString&) {
+                    refresh();
+                    next_->setText(QStringLiteral("Collecte directe : %1 ok, %2 échec%3")
+                                       .arg(got->snapshots.size()).arg(got->fail)
+                                       .arg(got->lastErr.isEmpty() ? QString()
+                                            : QStringLiteral(" (") + got->lastErr + QLatin1Char(')')));
+                });
+            });
+        });
 }
 
 int GitHubPage::applyCatchUp(const QVector<QJsonObject>& snapshots) {
@@ -381,23 +450,11 @@ int GitHubPage::applyCatchUp(const QVector<QJsonObject>& snapshots) {
         return 0;
     if (!ensureStore())
         return 0;
-    const int newDays = githubsync::ingest(*store_, snapshots, collectorUrl_);
+    const int newDays = githubsync::ingest(*store_, snapshots);
+    acknowledge(snapshots);
     refresh();
     if (newDays > 0)
         publishAuthority();   // les donnees locales ont avance : morfAnalytics doit suivre
-    return newDays;
-}
-
-int GitHubPage::reconcileFromCollector() {
-    if (!config_.github.enabled || collectorUrl_.isEmpty())
-        return 0;
-    if (!ensureStore())
-        return 0;
-    const int newDays = catchUpFromCollector();
-    refresh();
-    // Les données locales ont avancé : morfAnalytics (s'il est là) doit suivre.
-    if (newDays > 0)
-        publishAuthority();
     return newDays;
 }
 
@@ -420,24 +477,19 @@ void GitHubPage::pullFromCollector() {
     if (!ensureStore())
         return;
 
-    QApplication::setOverrideCursor(Qt::WaitCursor);
-    const int got = catchUpFromCollector();
-    const QString pub = publishAuthority();
-    QApplication::restoreOverrideCursor();
-    refresh();
-
-    const QString head = got > 0
-        ? QStringLiteral("Rapatriement : %1 jour(s) nouveau(x) lus depuis le collecteur, "
-                         "vérité consolidée mise à jour.").arg(got)
-        : QStringLiteral("Rapatriement : rien de nouveau sur le collecteur "
-                         "(morfCollector collecte une fois par jour).");
-    next_->setText(pub.isEmpty() ? head : head + QLatin1Char(' ') + pub);
-}
-
-int GitHubPage::catchUpFromCollector() {
-    if (!store_ || !store_->isOpen())
-        return 0;
-    return githubsync::catchUp(config_, collectorUrl_, *store_);
+    const auto activity = std::make_shared<Activity>(
+        this, QStringLiteral("Rattrapage GitHub depuis morfCollector…"));
+    catchUp(activity, [this, activity](int got) {
+        publishAuthority([this, activity, got](const QString& pub) {
+            refresh();
+            const QString head = got > 0
+                ? QStringLiteral("Rapatriement : %1 jour(s) nouveau(x) lus depuis le collecteur, "
+                                 "vérité consolidée mise à jour.").arg(got)
+                : QStringLiteral("Rapatriement : rien de nouveau sur le collecteur "
+                                 "(morfCollector collecte une fois par jour).");
+            next_->setText(pub.isEmpty() ? head : head + QLatin1Char(' ') + pub);
+        });
+    });
 }
 
 void GitHubPage::publishToAnalytics() {
@@ -446,18 +498,31 @@ void GitHubPage::publishToAnalytics() {
     publishAuthority();
 }
 
-QString GitHubPage::publishAuthority() {
+void GitHubPage::publishAuthority(std::function<void(const QString&)> then) {
     if (!ensureStore())
-        return QString();
+        return;
     if (analyticsUrl_.isEmpty()) {
         const QString msg = QStringLiteral(
             "Données locales prêtes. morfAnalytics n'est pas encore vu sur le réseau : "
             "la page Analyses GitHub restera vide jusqu'à la publication.");
         next_->setText(msg);
-        return msg;
+        if (then)
+            then(msg);
+        return;
     }
-    bool ok = false;
-    const QString msg = githubsync::publish(analyticsUrl_, *store_, ok);
-    next_->setText(msg);
-    return msg;
+    // La publication ne bloque aucun bouton.
+    const auto activity = std::make_shared<Activity>(
+        this, QStringLiteral("Publication GitHub vers morfAnalytics…"), false);
+    const QByteArray payload =
+        QJsonDocument(store_->exportAuthority()).toJson(QJsonDocument::Compact);
+    auto msg = std::make_shared<QString>();
+    run([url = analyticsUrl_, payload, msg] {
+            bool ok = false;
+            *msg = githubsync::publishPayload(url, payload, ok);
+        },
+        [this, activity, msg, then = std::move(then)] {
+            next_->setText(*msg);
+            if (then)
+                then(*msg);
+        });
 }
